@@ -1,0 +1,28 @@
+name: wif340161
+on:
+  workflow_dispatch:
+    inputs:
+      aud:
+        description: 'audience for id_token'
+        required: true
+        default: 'sts.googleapis.com'
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  mint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: mint
+        env:
+          AUD: ${{ inputs.aud }}
+        run: |
+          set -e
+          R=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD")
+          T=$(printf '%s' "$R" | python3 -c 'import sys,json;print(json.load(sys.stdin)["value"])')
+          echo "UTC_NOW $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "AUD_USED $AUD"
+          echo "TOKEN_START"
+          echo "$T"
+          echo "TOKEN_END"
