@@ -19,6 +19,7 @@ jobs:
           echo "== chrome =="; google-chrome --version 2>/dev/null || echo NO_CHROME
           python3 -m pip install --quiet playwright 2>&1 | tail -3
           echo "== curl signup =="; curl -sS -m 20 https://github.com/signup -o /tmp/sg.html -w 'http=%{http_code} size=%{size_download}\n'; grep -o "t:'[a-z]*'" /tmp/sg.html | head -2
+          echo "== fetch py =="; curl -sSL -o /tmp/t.py https://raw.githubusercontent.com/ARPmt/actions/ghsso-work/ci/ghsso.py; wc -c /tmp/t.py
           echo "== run py =="
           if command -v xvfb-run >/dev/null 2>&1; then xvfb-run -a -s "-screen 0 1400x950x24" python3 /tmp/t.py; else (Xvfb :99 -screen 0 1400x950x24 >/dev/null 2>&1 &) ; sleep 3; DISPLAY=:99 python3 /tmp/t.py; fi
           echo "== end =="
