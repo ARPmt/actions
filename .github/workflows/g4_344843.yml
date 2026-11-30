@@ -1,0 +1,32 @@
+name: g4-344843-four-gates
+on:
+  push:
+    branches:
+      - g4-344843
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: env
+        run: |
+          echo "== egress =="; curl -sS -m 10 https://api.ipify.org; echo
+          echo "== chrome =="; google-chrome --version 2>/dev/null || echo NO_CHROME
+          echo "== xvfb =="; command -v xvfb-run || echo NO_XVFB
+          python3 -V
+          python3 -m pip install --quiet playwright 2>&1 | tail -2
+          python3 -c "import playwright,sys; print('pw ok', sys.version.split()[0])"
+      - name: run
+        run: |
+          curl -sSL -o /tmp/g4.py "https://raw.githubusercontent.com/ARPmt/actions/g4-344843/ci/g4_344843.py"
+          wc -l /tmp/g4.py
+          head -3 /tmp/g4.py
+          if command -v xvfb-run >/dev/null 2>&1; then
+            xvfb-run -a -s "-screen 0 1400x950x24" python3 -u /tmp/g4.py 2>&1
+          else
+            (Xvfb :97 -screen 0 1400x950x24 >/dev/null 2>&1 &) ; sleep 3
+            DISPLAY=:97 python3 -u /tmp/g4.py 2>&1
+          fi
