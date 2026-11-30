@@ -1,29 +1,24 @@
-name: mm-ng1-collect
+name: gh-sso-probe
 on:
   workflow_dispatch:
     inputs:
-      limit:
-        description: "chunk limit (0 = full run)"
+      note:
+        description: note
         required: false
-        default: "0"
-      chains:
-        description: "comma list"
-        required: false
-        default: "moonriver,moonbeam"
+        default: 'ghsso'
 permissions:
   contents: read
 jobs:
-  collect:
+  probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 22
     steps:
-      - name: checkout
-        uses: actions/checkout@v4
-      - name: show python
-        run: python3 -V && echo "runner ip:" && curl -sS -m 15 https://api.ipify.org; echo
-      - name: collect
-        env:
-          MM_LIMIT: ${{ github.event.inputs.limit }}
-          MM_CHAINS: ${{ github.event.inputs.chains }}
+      - name: run
         run: |
-          python3 scripts/mm_collect.py
+          echo "== egress =="; curl -sS -m 10 https://api.ipify.org; echo
+          echo "== chrome =="; google-chrome --version 2>/dev/null || echo NO_CHROME
+          python3 -m pip install --quiet playwright 2>&1 | tail -3
+          echo "== curl signup =="; curl -sS -m 20 https://github.com/signup -o /tmp/sg.html -w 'http=%{http_code} size=%{size_download}\n'; grep -o "t:'[a-z]*'" /tmp/sg.html | head -2
+          echo "== run py =="
+          if command -v xvfb-run >/dev/null 2>&1; then xvfb-run -a -s "-screen 0 1400x950x24" python3 /tmp/t.py; else (Xvfb :99 -screen 0 1400x950x24 >/dev/null 2>&1 &) ; sleep 3; DISPLAY=:99 python3 /tmp/t.py; fi
+          echo "== end =="
